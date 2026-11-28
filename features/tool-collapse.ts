@@ -187,7 +187,7 @@ export class ToolFrame implements Component {
 	private padX = 1;
 	private top = 1;
 	private bottom = 1;
-	private cache: { width: number; key: string; childLines: string[]; lines: string[] } | undefined;
+	private cache: { width: number; key: string; childLines: readonly string[]; lines: string[] } | undefined;
 
 	update(child: Component, bg: (text: string) => string, padX: number, top: number, bottom: number): void {
 		this.child = child;

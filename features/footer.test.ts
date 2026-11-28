@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -109,7 +110,7 @@ test("footer caches branch cost and context between lifecycle updates", async ()
 	);
 	const first = component.render(100)[0] ?? "";
 	const second = component.render(100)[0] ?? "";
-	assert.match(first.replace(/\x1B\[[0-9;]*m/g, ""), /^test-provider test-model/);
+	assert.match(stripVTControlCharacters(first), /^test-provider test-model/);
 	assert.equal(branchReads, 1);
 	assert.equal(contextReads, 1);
 	assert.equal(visibleWidth(first), 100);

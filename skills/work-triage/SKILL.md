@@ -9,17 +9,18 @@ Work (https://mahi.haume.nz) is Adam's inbox for ideas, agent captures and Feedb
 
 ## Access
 
-The API token is in the macOS Keychain. Never print it, echo it or put it in a file:
+On macOS the API token is in the Keychain; on Linux set `WORK_API_TOKEN` (or `HAUME_WORK_API_TOKEN`), e.g. in `~/.pi/env` (`chmod 600`). Never print the token, echo it, or write it into logs or project files:
 
 ```bash
-work() { curl -sS -H "Authorization: Bearer $(security find-generic-password -s mahi.haume.nz -w)" -H 'Content-Type: application/json' "https://mahi.haume.nz${@:1:1}" "${@:2}"; }
+work_token() { printf '%s' "${WORK_API_TOKEN:-${HAUME_WORK_API_TOKEN:-$(security find-generic-password -s mahi.haume.nz -w)}}"; }
+work() { curl -sS -H "Authorization: Bearer $(work_token)" -H 'Content-Type: application/json' "https://mahi.haume.nz${@:1:1}" "${@:2}"; }
 work '/api/v1/work?state=inbox'                    # also: state=inbox,open  project=…  goal=…  blocked=true
 work /api/v1/reports/FB-…                          # summary, reporter, context, artifacts, conversation
 work /api/v1/reports/FB-…/bundle -o /tmp/FB-….zip  # the diagnostic bundle (each download is logged)
 work /api/v1/work/work_… -X PATCH -d '{"revision":N,"state":"done","comment":"Triage (agent): …"}'
 ```
 
-`GET /api` lists every resource and `/api/openapi.json` is the full contract. For more than a couple of changes, write a small script, Python or similar, that reads the token the same way.
+`GET /api` lists every resource and `/api/openapi.json` is the full contract. For more than a couple of changes, write a small script, Python or similar, that reads `WORK_API_TOKEN` / `HAUME_WORK_API_TOKEN` (or macOS Keychain when unset).
 
 ## Triage loop
 

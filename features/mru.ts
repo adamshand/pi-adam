@@ -6,8 +6,15 @@ import { dirname, join } from "node:path";
 import { Type, type Static } from "typebox";
 import { Parse } from "typebox/value";
 
-const STATE_PATH = join(homedir(), ".pi", "agent", "extensions", "pi-adam", "state.json");
+const LEGACY_STATE_PATH = join(homedir(), ".pi", "agent", "extensions", "pi-adam", "state.json");
 const MAX_TRACKED_COMMANDS = 200;
+const VALID_COMMAND_NAME = /^[^\s/]+$/;
+
+type MruEnvironment = Readonly<Record<string, string | undefined>>;
+
+export function defaultMruStatePath(environment: MruEnvironment = process.env): string {
+	return join(environment.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-adam", "mru-state.json");
+}
 
 const StateSchema = Type.Object({
 	version: Type.Literal(1),
@@ -25,25 +32,34 @@ function defaultState(): State {
 
 export function parseMruState(text: string): State | undefined {
 	try {
-		return Parse(StateSchema, JSON.parse(text));
+		const parsed = Parse(StateSchema, JSON.parse(text));
+		const commands = Object.fromEntries(
+			Object.entries(parsed.commands).filter(([name]) => VALID_COMMAND_NAME.test(name)),
+		);
+		return { version: parsed.version, commands };
 	} catch {
 		return undefined;
 	}
 }
 
-function loadState(): State {
-	try {
-		if (!existsSync(STATE_PATH)) return defaultState();
-		return parseMruState(readFileSync(STATE_PATH, "utf8")) ?? defaultState();
-	} catch {
-		return defaultState();
+function loadState(statePath: string, legacyPath?: string): State {
+	for (const path of [statePath, legacyPath]) {
+		if (!path) continue;
+		try {
+			if (!existsSync(path)) continue;
+			const parsed = parseMruState(readFileSync(path, "utf8"));
+			if (parsed) return parsed;
+		} catch {
+			// Fall through to default state if unreadable.
+		}
 	}
+	return defaultState();
 }
 
-function saveState(state: State): void {
+function saveState(statePath: string, state: State): void {
 	try {
-		mkdirSync(dirname(STATE_PATH), { recursive: true });
-		writeFileSync(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+		mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
+		writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 	} catch {
 		// Best-effort QoL state only.
 	}
@@ -55,7 +71,7 @@ function pruneState(state: State): void {
 	state.commands = Object.fromEntries(entries.sort(([, a], [, b]) => b.lastUsed - a.lastUsed).slice(0, MAX_TRACKED_COMMANDS));
 }
 
-function extractSlashCommand(text: string): string | undefined {
+export function extractSlashCommand(text: string): string | undefined {
 	const trimmed = text.trim();
 	if (!trimmed.startsWith("/") || trimmed === "/") return undefined;
 	const command = trimmed.slice(1).split(/\s+/, 1)[0]?.trim();
@@ -65,25 +81,6 @@ function extractSlashCommand(text: string): string | undefined {
 
 function normalizeCommandName(value: string): string {
 	return value.startsWith("/") ? value.slice(1) : value;
-}
-
-let lastTouchedCommand: string | undefined;
-let lastTouchedAt = 0;
-
-function touchCommand(state: State, textOrCommand: string): boolean {
-	const command = textOrCommand.startsWith("/") ? extractSlashCommand(textOrCommand) : normalizeCommandName(textOrCommand);
-	if (!command) return false;
-
-	const now = Date.now();
-	if (command === lastTouchedCommand && now - lastTouchedAt < 500) return true;
-	lastTouchedCommand = command;
-	lastTouchedAt = now;
-
-	const previous = state.commands[command];
-	state.commands[command] = { lastUsed: now, count: (previous?.count ?? 0) + 1 };
-	pruneState(state);
-	saveState(state);
-	return true;
 }
 
 function isSlashCommandCompletion(lines: string[], cursorLine: number, cursorCol: number, prefix: string): boolean {
@@ -118,8 +115,30 @@ export function getSubmittedSlashCommand(data: string, editorText: string): stri
 	return matchesKey(data, Key.enter) ? extractSlashCommand(editorText) : undefined;
 }
 
-export function registerMruFeature(pi: ExtensionAPI): void {
-	const state = loadState();
+export function registerMruFeature(
+	pi: ExtensionAPI,
+	options: { statePath?: string; legacyStatePath?: string; environment?: MruEnvironment } = {},
+): void {
+	const statePath = options.statePath ?? defaultMruStatePath(options.environment);
+	const legacyPath = options.statePath ? options.legacyStatePath : LEGACY_STATE_PATH;
+	const state = loadState(statePath, legacyPath);
+	let lastTouchedCommand: string | undefined;
+	let lastTouchedAt = 0;
+
+	const touchCommand = (command: string): boolean => {
+		if (!VALID_COMMAND_NAME.test(command)) return false;
+
+		const now = Date.now();
+		if (command === lastTouchedCommand && now - lastTouchedAt < 500) return true;
+		lastTouchedCommand = command;
+		lastTouchedAt = now;
+
+		const previous = state.commands[command];
+		state.commands[command] = { lastUsed: now, count: (previous?.count ?? 0) + 1 };
+		pruneState(state);
+		saveState(statePath, state);
+		return true;
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		ctx.ui.addAutocompleteProvider((current) => createRecentCommandProvider(current, state));
@@ -127,13 +146,15 @@ export function registerMruFeature(pi: ExtensionAPI): void {
 
 		ctx.ui.onTerminalInput((data) => {
 			const command = getSubmittedSlashCommand(data, ctx.ui.getEditorText());
-			if (command) touchCommand(state, command);
+			if (command) touchCommand(command);
 			return undefined;
 		});
 	});
 
 	pi.on("input", (event) => {
-		if (event.source !== "extension") touchCommand(state, event.text);
+		if (event.source === "extension") return { action: "continue" };
+		const command = extractSlashCommand(event.text);
+		if (command) touchCommand(command);
 		return { action: "continue" };
 	});
 
@@ -145,7 +166,7 @@ export function registerMruFeature(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			if (args.trim() === "reset") {
 				state.commands = {};
-				saveState(state);
+				saveState(statePath, state);
 				ctx.ui.notify("pi-adam: slash-command MRU reset", "info");
 				return;
 			}

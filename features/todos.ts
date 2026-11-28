@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Parse } from "typebox/value";
 import {
+	clearCompleted,
 	completeTodo,
 	createTodo,
 	deleteWorkItem,
@@ -34,8 +34,9 @@ const ChecklistItemSchema = Type.Object({
 	items: Type.Optional(Type.Array(ChecklistLeafSchema, { description: "Optional nested checklist outcomes" })),
 });
 
-const TodoActionSchema = StringEnum(["list", "list-all", "get", "create", "update", "delete", "start", "complete", "reopen", "defer"] as const);
-const TodoStatusSchema = StringEnum(["ready", "in_progress", "done"] as const, {
+const TodoActionSchema = Type.Enum(["list", "list-all", "get", "create", "update", "delete", "start", "complete", "reopen", "defer"] as const, { type: "string" });
+const TodoStatusSchema = Type.Enum(["ready", "in_progress", "done"] as const, {
+	type: "string",
 	description: "Todo status; prefer start, complete, and reopen actions for transitions",
 });
 const TodoParameterProperties = {
@@ -73,7 +74,7 @@ type ResultMetadata = { stale?: boolean; error?: string; queued?: boolean; block
 const WorkItemOutputSchema = Type.Object({
 	action: Type.String(),
 	items: Type.Array(Type.Object({
-		id: Type.String(), kind: StringEnum(["todo", "idea"] as const), title: Type.String(),
+		id: Type.String(), kind: Type.Enum(["todo", "idea"] as const, { type: "string" }), title: Type.String(),
 		intent: Type.Optional(Type.String()), progress: Type.Optional(Type.String()),
 		checklist: Type.Optional(Type.Array(ChecklistItemSchema)),
 		status: Type.Optional(Type.String()), owner_session_id: Type.Optional(Type.String()),
@@ -217,7 +218,7 @@ export function registerTodosFeature(pi: ExtensionAPI, ideas = new WorkIdeas()):
 			"Write Idea titles and intent so they make sense weeks later without this conversation: what to investigate and why it came up.",
 		],
 		parameters: Type.Object({
-			action: StringEnum(["create", "list", "update", "delete", "promote"] as const),
+			action: Type.Enum(["create", "list", "update", "delete", "promote"] as const, { type: "string" }),
 			id: Type.Optional(Type.String({ description: "Work ID (work_<24 hex>) or unambiguous IDEA-<last 6 hex> from a fresh list" })),
 			title: Type.Optional(Type.String({ description: "Short independently understandable Idea title" })),
 			intent: Type.Optional(Type.String({ description: "What to investigate and why it came up" })),
@@ -264,6 +265,38 @@ export function registerTodosFeature(pi: ExtensionAPI, ideas = new WorkIdeas()):
 				const result = await ideas.client.list(ctx.cwd);
 				ctx.ui.notify(result.outbox ? `Work outbox: ${result.outbox.pending} pending, ${result.outbox.blocked} blocked. ${result.outbox.path}` : result.error ?? "Work outbox checked", result.error || result.outbox?.blocked ? "warning" : "info");
 			} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : "Work outbox failed", "error"); }
+		},
+	});
+
+	pi.registerCommand("todos", {
+		description: "Show current-session Todo status or clear completed Todos (/todos [status|clear])",
+		getArgumentCompletions(prefix) {
+			return ["status", "clear"]
+				.filter((value) => value.startsWith(prefix.trim()))
+				.map((value) => ({ value, label: value }));
+		},
+		handler: async (args, ctx) => {
+			const sessionId = ctx.sessionManager.getSessionId();
+			const action = args.trim().split(/\s+/, 1)[0] || "status";
+			if (action === "clear") {
+				const completed = listTodos(ctx.cwd, { sessionId }).filter((todo) => isCompleted(todo));
+				if (completed.length === 0) {
+					ctx.ui.notify("pi-adam: no completed Todos to clear", "info");
+					return;
+				}
+				const confirmed = await ctx.ui.confirm("Clear completed Todos?", `Delete ${completed.length} completed Todo${completed.length === 1 ? "" : "s"}?`);
+				if (!confirmed) return;
+				const deleted = clearCompleted(ctx.cwd, { sessionId });
+				ctx.ui.notify(`pi-adam: cleared ${deleted.length} completed Todo${deleted.length === 1 ? "" : "s"}`, "info");
+				return;
+			}
+			if (action !== "status") {
+				ctx.ui.notify("Usage: /todos [status|clear]", "warning");
+				return;
+			}
+			const todos = listTodos(ctx.cwd, { sessionId });
+			const done = todos.filter((todo) => isCompleted(todo)).length;
+			ctx.ui.notify(`pi-adam: ${done}/${todos.length} Todos done; ${todos.length - done} active`, "info");
 		},
 	});
 

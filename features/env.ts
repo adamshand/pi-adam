@@ -88,8 +88,15 @@ function resolveValues(raw: Map<string, ParsedValue>, base: Readonly<Record<stri
 	return resolved;
 }
 
-export function registerEnvFeature(pi: ExtensionAPI): void {
-	const inheritedEnv = { ...process.env };
+type EnvOptions = {
+	globalEnvPath?: string;
+	environment?: Record<string, string | undefined>;
+};
+
+export function registerEnvFeature(pi: ExtensionAPI, options: EnvOptions = {}): void {
+	const globalEnvPath = options.globalEnvPath ?? GLOBAL_ENV_PATH;
+	const environment = options.environment ?? process.env;
+	const inheritedEnv = { ...environment };
 	let entries = new Map<string, EnvEntry>();
 	let originals = new Map<string, string | undefined>();
 	let applied = new Map<string, string>();
@@ -97,10 +104,10 @@ export function registerEnvFeature(pi: ExtensionAPI): void {
 	function restoreAppliedValues(): void {
 		for (const [name, value] of applied) {
 			// Preserve a value changed by another extension after we loaded it.
-			if (process.env[name] !== value) continue;
+			if (environment[name] !== value) continue;
 			const original = originals.get(name);
-			if (original === undefined) delete process.env[name];
-			else process.env[name] = original;
+			if (original === undefined) delete environment[name];
+			else environment[name] = original;
 		}
 		entries = new Map();
 		originals = new Map();
@@ -110,7 +117,7 @@ export function registerEnvFeature(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		restoreAppliedValues();
 
-		const globalRaw = parseEnvFile(GLOBAL_ENV_PATH);
+		const globalRaw = parseEnvFile(globalEnvPath);
 		const combinedRaw = new Map(globalRaw);
 		const sources = new Map<string, EnvSource>([...globalRaw.keys()].map((name) => [name, "~/.pi/env"]));
 
@@ -133,8 +140,8 @@ export function registerEnvFeature(pi: ExtensionAPI): void {
 			entries.set(name, { value, source, applied: !shellWins });
 			if (shellWins) continue;
 
-			originals.set(name, process.env[name]);
-			process.env[name] = value;
+			originals.set(name, environment[name]);
+			environment[name] = value;
 			applied.set(name, value);
 		}
 	});

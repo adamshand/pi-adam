@@ -3,7 +3,7 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { Parse } from "typebox/value";
@@ -38,7 +38,8 @@ const JwtClaimsSchema = Type.Object({
 const GenerateImageParams = Type.Object({
 	prompt: Type.String({ description: "Detailed prompt describing the image to generate." }),
 	preview: Type.Optional(Type.Boolean({ description: "Attach the generated image to a direct tool result for inspection. Default false; Codemode returns metadata only. Read outputPath separately to inspect without regenerating." })),
-	size: StringEnum(IMAGE_SIZES, {
+	size: Type.Enum(IMAGE_SIZES, {
+		type: "string",
 		description: "Output image size.",
 		default: "1024x1024",
 	}),
@@ -54,7 +55,7 @@ type ImageSaveContext = Pick<ExtensionContext, "cwd">;
 const GenerateImageOutputSchema = Type.Object({
 	model: Type.String(),
 	imageModel: Type.Literal(IMAGE_MODEL),
-	size: StringEnum(IMAGE_SIZES),
+	size: Type.Enum(IMAGE_SIZES, { type: "string" }),
 	targetPath: Type.String(),
 	outputPath: Type.String(),
 	mimeType: Type.String(),
